@@ -1,0 +1,338 @@
+openapi: 3.0.3
+info:
+  title: Health+ Mobile API
+  description: Спецификация API мобильного приложения сети многопрофильных клиник «Здоровье+».
+  version: 1.0.0
+  contact:
+    name: Архитектурная команда «Здоровье+»
+    email: api-support@healthplus.example.com
+
+servers:
+  - url: https://api.healthplus.example.com/api/v1
+    description: Production API Gateway
+  - url: https://staging-api.healthplus.example.com/api/v1
+    description: Staging Environment
+
+paths:
+  /appointments:
+    get:
+      tags:
+        - Appointments
+      summary: Получение списка записей к врачам текущего пациента
+      description: |
+        Возвращает список записей пациента с возможностью фильтрации по статусу,
+        диапазону дат и постраничной навигацией (offset/limit).
+        Идентификатор пациента извлекается из валидированного JWT-токена.
+      operationId: getPatientAppointments
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: status
+          in: query
+          description: Фильтр по статусу записи
+          required: false
+          schema:
+            type: string
+            enum: [upcoming, completed, cancelled, all]
+            default: upcoming
+          example: upcoming
+
+        - name: from_date
+          in: query
+          description: Начальная дата выборки в формате ISO 8601 (YYYY-MM-DD)
+          required: false
+          schema:
+            type: string
+            format: date
+          example: "2026-09-01"
+
+        - name: to_date
+          in: query
+          description: Конечная дата выборки в формате ISO 8601 (YYYY-MM-DD)
+          required: false
+          schema:
+            type: string
+            format: date
+          example: "2026-09-30"
+
+        - name: limit
+          in: query
+          description: Количество возвращаемых записей на странице
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+          example: 10
+
+        - name: offset
+          in: query
+          description: Смещение относительно начала списка
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+          example: 0
+
+      responses:
+        '200':
+          description: Успешное получение списка записей
+          headers:
+            X-Request-ID:
+              schema:
+                type: string
+                format: uuid
+              description: Уникальный сквозной идентификатор запроса
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AppointmentsListResponse'
+              example:
+                data:
+                  - id: "a8f3b2c1-6d7e-4f8a-9b1c-3d5e7f9a1b3c"
+                    status: "upcoming"
+                    scheduled_at: "2026-09-15T14:30:00+03:00"
+                    duration_minutes: 30
+                    doctor:
+                      id: "d1234567-89ab-cdef-0123-456789abcdef"
+                      full_name: "Иванова Елена Сергеевна"
+                      speciality: "Кардиолог"
+                      photo_url: "https://cdn.healthplus.example.com/doctors/d1234567.jpg"
+                    clinic:
+                      id: "c9876543-21ba-fedc-ba98-7654321fedcb"
+                      name: "Клиника «Здоровье+» на Ленинском"
+                      address: "г. Москва, Ленинский проспект, д. 45"
+                      cabinet: "304"
+                    service:
+                      code: "SRV-CARDIO-01"
+                      name: "Первичная консультация кардиолога"
+                      price: 3500.00
+                      currency: "RUB"
+                    payment:
+                      status: "paid"
+                      payment_type: "dms"
+                      policy_number: "DMS-778899-2026"
+                    has_lab_tests: true
+                    lab_test_reservation:
+                      test_name: "ЭКГ с расшифровкой"
+                      reserved_at: "2026-09-15T14:00:00+03:00"
+                      room: "102 (Процедурный)"
+                pagination:
+                  total: 1
+                  limit: 10
+                  offset: 0
+                  has_more: false
+
+        '401':
+          description: Не авторизован. Токен отсутствует, истек или недействителен
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: "UNAUTHORIZED"
+                  message: "Срок действия JWT-токена истек либо токен не предоставлен"
+                  details:
+                    token_status: "expired"
+                  request_id: "c4d5e6f7-8a9b-0c1d-2e3f-4a5b6c7d8e9f"
+                  timestamp: "2026-09-15T10:00:00Z"
+
+        '500':
+          description: Внутренняя ошибка сервера
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: "INTERNAL_SERVER_ERROR"
+                  message: "Внутренняя ошибка при обращении к сервису расписания"
+                  request_id: "e9f8d7c6-b5a4-3c2d-1e0f-9a8b7c6d5e4f"
+                  timestamp: "2026-09-15T10:00:01Z"
+
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Передавайте Access Token в заголовке Authorization в виде `Bearer <JWT>`
+
+  schemas:
+    AppointmentsListResponse:
+      type: object
+      required:
+        - data
+        - pagination
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/AppointmentItem'
+        pagination:
+          $ref: '#/components/schemas/PaginationMetadata'
+
+    AppointmentItem:
+      type: object
+      required:
+        - id
+        - status
+        - scheduled_at
+        - duration_minutes
+        - doctor
+        - clinic
+        - service
+        - payment
+      properties:
+        id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [upcoming, completed, cancelled]
+        scheduled_at:
+          type: string
+          format: date-time
+        duration_minutes:
+          type: integer
+        doctor:
+          $ref: '#/components/schemas/DoctorShortInfo'
+        clinic:
+          $ref: '#/components/schemas/ClinicShortInfo'
+        service:
+          $ref: '#/components/schemas/ServiceShortInfo'
+        payment:
+          $ref: '#/components/schemas/PaymentShortInfo'
+        has_lab_tests:
+          type: boolean
+        lab_test_reservation:
+          $ref: '#/components/schemas/LabTestReservationInfo'
+
+    DoctorShortInfo:
+      type: object
+      required:
+        - id
+        - full_name
+        - speciality
+      properties:
+        id:
+          type: string
+          format: uuid
+        full_name:
+          type: string
+        speciality:
+          type: string
+        photo_url:
+          type: string
+          format: uri
+
+    ClinicShortInfo:
+      type: object
+      required:
+        - id
+        - name
+        - address
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        address:
+          type: string
+        cabinet:
+          type: string
+
+    ServiceShortInfo:
+      type: object
+      required:
+        - code
+        - name
+        - price
+        - currency
+      properties:
+        code:
+          type: string
+        name:
+          type: string
+        price:
+          type: number
+          format: float
+        currency:
+          type: string
+
+    PaymentShortInfo:
+      type: object
+      required:
+        - status
+        - payment_type
+      properties:
+        status:
+          type: string
+          enum: [paid, pending, refunded, failed]
+        payment_type:
+          type: string
+          enum: [card, dms, clinic_cash]
+        policy_number:
+          type: string
+
+    LabTestReservationInfo:
+      type: object
+      properties:
+        test_name:
+          type: string
+        reserved_at:
+          type: string
+          format: date-time
+        room:
+          type: string
+
+    PaginationMetadata:
+      type: object
+      required:
+        - total
+        - limit
+        - offset
+        - has_more
+      properties:
+        total:
+          type: integer
+          description: Общее количество записей, удовлетворяющих фильтру
+        limit:
+          type: integer
+          description: Количество запрошенных записей
+        offset:
+          type: integer
+          description: Текущее смещение
+        has_more:
+          type: boolean
+          description: Флаг наличия следующих страниц
+
+    ErrorResponse:
+      type: object
+      required:
+        - error
+      properties:
+        error:
+          type: object
+          required:
+            - code
+            - message
+            - request_id
+            - timestamp
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+            details:
+              type: object
+            request_id:
+              type: string
+              format: uuid
+            timestamp:
+              type: string
+              format: date-time

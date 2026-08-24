@@ -1,0 +1,44 @@
+@startuml
+!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Context.puml
+
+LAYOUT_WITH_LEGEND()
+
+title Архитектурное решение снижения нагрузки на 1С: Полисы (Task 4.1, C4 Context L1)
+
+' ====================== Акторы ======================
+Person(patient, "Пациент", "Записывается на приём по ДМС через мобильное приложение")
+Person(admin, "Администратор клиники", "Регистрирует пациентов и прикрепляет полисы ДМС")
+
+' ====================== Системы ======================
+System(mobileGW, "API Gateway / SAGA Orchestrator", "Маршрутизирует запросы проверки полисов и управляет бронированием")
+
+System_Boundary(policySubsystem, "Подсистема проверки и кэширования полисов") {
+    System(policyFacade, "Интеграционный фасад 1С (Policy Facade)", "Слой изоляции 1С: Rate Limiting, Circuit Breaker, дедупликация запросов")
+    SystemDb(redisCache, "Распределённый кэш (Redis Cluster)", "Кэширование проверенных полисов (TTL = 24 ч), реестр активных полисов")
+    System(syncWorker, "Фоновый синхронизатор (Sync Worker)", "Пакетная ночная выгрузка реестра полисов (Batch Sync) в непиковые часы")
+}
+
+System_Ext(policy1c, "1С: Полисы (Legacy)", "Учёт договоров ДМС. Лимит пропускной способности: ≤ 50 RPS")
+System(eventBroker, "Event Broker", "Шина событий для асинхронной отложенной верификации")
+
+' ====================== Связи ======================
+Rel(patient, mobileGW, "Проверка полиса при записи", "HTTPS / REST")
+Rel(admin, mobileGW, "Прикрепление полиса", "HTTPS / REST")
+
+Rel(mobileGW, policyFacade, "Запрос валидации полиса", "gRPC / REST (Sync)")
+
+' Быстрый путь кэша (95% запросов)
+Rel(policyFacade, redisCache, "1. Проверка в кэше (Cache-Aside)", "RESP (1-2 мс)")
+
+' Медленный защищённый путь в 1С (< 5% запросов)
+Rel(policyFacade, policy1c, "2. Запрос в 1С при Cache Miss (Rate Limit: 20 RPS, Circuit Breaker, Timeout: 2.5s)", "HTTP / JSON")
+Rel_Back(policyFacade, redisCache, "3. Сохранение результата в кэш", "RESP")
+
+' Fallback асинхронный путь
+Rel(policyFacade, eventBroker, "Fallback: отправка полиса на отложенную верификацию при Open Circuit Breaker", "AMQP / Kafka")
+
+' Фоновая синхронизация
+Rel(syncWorker, policy1c, "Ночная пакетная выгрузка реестра активных полисов (02:00-04:00)", "HTTP / OData")
+Rel(syncWorker, redisCache, "Предварительный прогрев кэша (Warm-up)", "RESP")
+
+@enduml

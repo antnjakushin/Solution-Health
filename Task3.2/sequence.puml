@@ -1,0 +1,54 @@
+@startuml
+skinparam handwritten false
+skinparam monochrome false
+skinparam shadowing false
+skinparam defaultFontName Arial
+skinparam roundcorner 8
+autonumber
+
+title Диаграмма последовательности: Успешный сценарий записи к врачу с оплатой и резервированием анализов (SAGA Orchestration)
+
+actor "Пациент\n(Mobile App)" as App
+participant "API Gateway / BFF" as GW
+participant "SAGA Orchestrator\n(Booking Service)" as SAGA
+participant "Сервис расписания\n(Schedule Service)" as Schedule
+participant "Интеграционный фасад\n1С: Полисы" as Policy
+participant "Платёжный шлюз\n(Payment Gateway)" as Payment
+participant "LIS (Лаборатория)" as LIS
+queue "Event Broker\n(Kafka / RabbitMQ)" as Broker
+participant "Notification Service" as Notif
+
+== Инициация процесса записи ==
+App -> GW: POST /api/v1/appointments/book\nHeader: X-Idempotency-Key: <uuid>\nBody: {patient_id, doctor_id, slot_id, policy_number, test_id, payment_method}
+GW -> GW: Проверка JWT, Rate Limiting и валидация схемы
+GW -> SAGA: ExecuteBookingSaga(Command)
+
+== Шаг 1. Временное холдирование слота расписания ==
+SAGA -> Schedule: POST /slots/{slot_id}/hold (TTL = 15 мин, saga_id)
+Schedule --> SAGA: 200 OK (Slot Held, hold_id)
+
+== Шаг 2. Проверка полиса ДМС ==
+SAGA -> Policy: POST /policies/verify {policy_number, patient_id}
+Policy --> SAGA: 200 OK (Policy Valid, discount_applied: true)
+
+== Шаг 3. Холдирование / Списание оплаты ==
+SAGA -> Payment: POST /payments/charge\nHeader: Idempotency-Key: <saga_id>\nBody: {amount, currency, payment_token}
+Payment --> SAGA: 200 OK (Payment Success, transaction_id)
+
+== Шаг 4. Резервирование слота забора биоматериалов в LIS ==
+SAGA -> LIS: POST /lab/appointments/reserve {patient_id, test_id, date_time}
+LIS --> SAGA: 200 OK (Lab Slot Reserved, lab_booking_id)
+
+== Шаг 5. Финальное подтверждение слота расписания ==
+SAGA -> Schedule: POST /slots/{slot_id}/confirm {hold_id, saga_id}
+Schedule --> SAGA: 200 OK (Slot Confirmed / Booked)
+
+== Шаг 6. Завершение саги и асинхронные уведомления ==
+SAGA -> Broker: Публикация BookingCompletedEvent\n{booking_id, patient_id, doctor_id, transaction_id, lab_booking_id}
+SAGA --> GW: 201 Created {status: "CONFIRMED", booking_id, appointment_details}
+GW --> App: 201 Created (Экран успешной записи)
+
+Broker -> Notif: Потребление BookingCompletedEvent
+Notif -> App: Push-уведомление + Email (Талон на приём и памятка к анализам)
+
+@enduml

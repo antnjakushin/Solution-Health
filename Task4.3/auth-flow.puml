@@ -1,0 +1,54 @@
+@startuml
+skinparam handwritten false
+skinparam monochrome false
+skinparam shadowing false
+skinparam defaultFontName Arial
+skinparam roundcorner 8
+autonumber
+
+title Схема аутентификации в мобильном приложении (OAuth 2.0 Authorization Code Flow + PKCE)
+
+actor "Пациент" as User
+participant "Mobile App\n(iOS / Android)" as App
+participant "Secure Storage\n(Keychain / Keystore)" as Keystore
+participant "Identity Provider\n(Keycloak / OIDC)" as IdP
+participant "SMS Gateway / Push" as SMS
+participant "API Gateway / BFF" as GW
+participant "Внутренние сервисы\n(Resource Servers)" as Backend
+
+== 1. Инициация входа и генерация PKCE ==
+User -> App: Открытие приложения / Вход по номеру телефона
+App -> App: Генерация code_verifier (случайная строка 43-128 симв.)\nи code_challenge = Base64URL(SHA256(code_verifier))
+App -> IdP: GET /auth/authorize?client_id=mobile_app&response_type=code\n&code_challenge=<challenge>&code_challenge_method=S256\n&scope=openid profile medical_records&redirect_uri=healthplus://oauth-callback
+
+== 2. Факторная аутентификация пользователя (OTP) ==
+IdP -> User: Запрос номера телефона
+User -> IdP: Ввод номера +7 (999) 000-00-00
+IdP -> SMS: Отправка одноразового SMS-кода (6 цифр, TTL 2 мин)
+SMS -> User: SMS с кодом
+User -> IdP: Ввод SMS-кода подтверждения
+
+== 3. Выдача Authorization Code и обмен на токены ==
+IdP --> App: Редирект healthplus://oauth-callback?code=<authorization_code>
+App -> IdP: POST /auth/token\nBody: {grant_type: "authorization_code", client_id: "mobile_app",\ncode: <code_code>, code_verifier: <verifier>, redirect_uri: ...}
+IdP -> IdP: Проверка SHA256(code_verifier) == code_challenge
+IdP --> App: 200 OK: {access_token (JWT, TTL=15 мин),\nrefresh_token (TTL=30 дней), id_token (JWT)}
+
+App -> Keystore: Безопасное сохранение Refresh Token в Keychain/Keystore
+App -> App: Кэширование Access Token в оперативной памяти
+
+== 4. Авторизованный доступ к ресурсам ==
+App -> GW: GET /api/v1/appointments\nHeader: Authorization: Bearer <access_token>\nHeader: X-Request-ID: <uuid>
+GW -> GW: 1. Валидация подписи JWT по публичному ключу IdP (JWKS)\n2. Проверка срока действия (exp) и прав (scopes/claims)\n3. Извлечение patient_id = token.sub
+GW -> Backend: GET /internal/v1/appointments?patient_id=<sub_from_jwt>\n(mTLS + внутренний сервисный контекст)
+Backend --> GW: 200 OK (Данные записей пациента)
+GW --> App: 200 OK (Данные записей)
+
+== 5. Бесшовное обновление токена (Silent Refresh) ==
+note over App, IdP: По истечении 15 минут (Access Token Expired)
+App -> Keystore: Чтение Refresh Token
+App -> IdP: POST /auth/token {grant_type: "refresh_token", refresh_token: ...}
+IdP --> App: 200 OK: {new_access_token, new_refresh_token (Token Rotation)}
+App -> Keystore: Обновление ротированного Refresh Token
+
+@enduml

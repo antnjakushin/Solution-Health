@@ -1,0 +1,73 @@
+@startuml
+!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Context.puml
+
+LAYOUT_WITH_LEGEND()
+
+title Целевая контекстная диаграмма архитектуры "Здоровье+" (TO-BE, C4 Context L1)
+
+' ====================== Акторы / Пользователи ======================
+Person(patient, "Пациент", "Использует мобильное приложение и веб-портал для записи, оплаты, управления ДМС и просмотра анализов")
+Person(doctor, "Врач", "Управляет слотами расписания, ведёт приёмы, изучает медицинские карты и результаты анализов")
+Person(labTech, "Лаборант", "Контролирует проведение исследований и валидацию данных в лабораторной системе")
+
+' ====================== Клиентские приложения ======================
+System(mobileApp, "Мобильное приложение", "Flutter/Kotlin/Swift: основной канал онлайн-самообслуживания пациентов")
+System(webPortal, "Веб-портал", "Веб-интерфейс для пациентов, врачей и администраторов клиники")
+
+' ====================== Интеграционный шлюз и безопасность ======================
+System(apiGateway, "API Gateway / BFF", "Единая точка входа: маршрутизация, TLS, Rate Limiting, Distributed Tracing, Circuit Breaker")
+System(idp, "Identity Provider (Keycloak / OIDC)", "Сервис единой аутентификации, авторизации и управления сессиями (OAuth 2.0 + PKCE, JWT)")
+
+' ====================== Внутренние сервисы клиники ======================
+System(sagaOrchestrator, "Сервис бронирования (SAGA)", "Оркестрация распределённой транзакции записи: резерв слота -> 1С -> оплата -> LIS -> подтверждение")
+System(scheduleService, "Сервис расписания", "Управление слотами и графиками врачей (REST, PostgreSQL с Read Replicas, Redis)")
+System(crmService, "CRM & Медкарты", "Хранение профилей пациентов, истории приёмов и результатов анализов (REST, PostgreSQL)")
+System(policyFacade, "Интеграционный фасад 1С", "Сервис кэширования (Redis Cache-Aside) и валидации полисов для разгрузки 1С")
+System(notificationService, "Сервис уведомлений", "Потребитель событий для рассылки Push/SMS/Email сообщений")
+
+' ====================== Шина событий ======================
+System(eventBroker, "Event Broker (Кластер Kafka / RabbitMQ)", "Отказоустойчивая шина событий (EDA) для асинхронного обмена сообщениями, доставки анализов и SAGA-событий")
+
+' ====================== Внешние / Унаследованные системы ======================
+System_Ext(paymentGateway, "Платёжный шлюз", "Внешний поставщик интернет-эквайринга (REST API с Idempotency Key)")
+System_Ext(policy1c, "1С: Полисы", "Legacy система учёта договоров и реестров ДМС (HTTP-шлюз)")
+System_Ext(lis, "LIS (Лабораторная система)", "Legacy система лаборатории: сбор результатов с анализаторов и выгрузка через брокер/адаптер")
+System_Ext(pushProviders, "Внешние шлюзы уведомлений", "FCM (Google), APNs (Apple), SMSC-провайдеры")
+
+' ====================== Связи и взаимодействия ======================
+
+' Клиенты -> Аутентификация
+Rel(patient, idp, "Аутентификация / вход", "HTTPS / OIDC (PKCE)")
+Rel(doctor, idp, "Аутентификация / SSO", "HTTPS / OIDC")
+
+' Клиенты -> API Gateway
+Rel(mobileApp, apiGateway, "Запросы API (запись, оплата, просмотр анализов)", "HTTPS / REST / JSON (JWT)")
+Rel(webPortal, apiGateway, "Запросы портала (пациенты, врачи)", "HTTPS / REST / JSON (JWT)")
+
+' API Gateway -> Бэкенд сервисы
+Rel(apiGateway, sagaOrchestrator, "Оформление комплексной записи", "gRPC / REST (Sync)")
+Rel(apiGateway, scheduleService, "Просмотр и поиск свободных слотов", "REST / JSON (Sync, Read Replicas)")
+Rel(apiGateway, crmService, "Просмотр профиля, истории и анализов", "REST / JSON (Sync)")
+Rel(apiGateway, policyFacade, "Проверка статуса полиса ДМС", "REST / JSON (Sync)")
+
+' Взаимодействия внутри сервисного слоя
+Rel(sagaOrchestrator, scheduleService, "Резервирование/подтверждение слота", "gRPC / REST")
+Rel(sagaOrchestrator, policyFacade, "Проверка полиса ДМС", "gRPC / REST")
+Rel(sagaOrchestrator, paymentGateway, "Инициирование/проверка оплаты", "HTTPS / REST")
+Rel(sagaOrchestrator, lis, "Резервирование времени забора биоматериала", "REST / AMQP")
+Rel(sagaOrchestrator, eventBroker, "Публикация событий статуса бронирования", "Event Stream / AMQP")
+
+' Фасад 1С -> 1С
+Rel(policyFacade, policy1c, "Пакетная синхронизация и редкая верификация (Circuit Breaker)", "HTTP / JSON")
+
+' LIS -> Брокер событий -> CRM & Уведомления
+Rel(labTech, lis, "Контроль валидации исследований", "UI")
+Rel(lis, eventBroker, "Публикация готовых результатов анализов", "Event-Driven (AMQP / Kafka)")
+Rel_L(eventBroker, crmService, "Асинхронное сохранение анализов в медкарту", "Consumer")
+Rel(eventBroker, notificationService, "События для отправки уведомлений", "Consumer")
+
+' Уведомления -> Внешние шлюзы -> Пациент
+Rel(notificationService, pushProviders, "Отправка пушей, SMS и email", "HTTPS / REST")
+Rel_U(pushProviders, patient, "Push-уведомления и SMS", "APNs / FCM / GSM")
+
+@enduml

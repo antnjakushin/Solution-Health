@@ -1,0 +1,55 @@
+@startuml
+skinparam handwritten false
+skinparam monochrome false
+skinparam shadowing false
+skinparam defaultFontName Arial
+skinparam roundcorner 8
+
+title Схема потока данных поставки результатов анализов (Task 3.1)
+
+actor "Лабораторный анализатор" as Analyzer
+participant "LIS (Лаборатория)" as LIS
+participant "LIS Integration Worker\n(Go / Java Daemon)" as Worker
+database "S3 / MinIO\n(Хранилище PDF/XML)" as Storage
+queue "Event Broker\n(Kafka / RabbitMQ)" as Broker
+database "Dead Letter Queue\n(DLQ)" as DLQ
+participant "CRM / Medical Records\nService" as CRM
+database "PostgreSQL\n(CRM DB)" as CRM_DB
+participant "Notification Service" as Notif
+participant "Apple APNs / Google FCM" as PushGW
+actor "Пациент\n(Mobile App)" as Patient
+
+== 1. Генерация и валидация анализа в LIS ==
+Analyzer -> LIS: Передача сырых данных исследования (HL7 / ASTM)
+LIS -> LIS: Валидация результатов врачом-лаборантом, фиксация статуса "Готов"
+
+== 2. Надёжная выгрузка и дедупликация ==
+Worker -> LIS: Запрос готовых исследований / чтение выгруженных файлов (Read)
+Worker -> Worker: Расчёт хеша (SHA-256) и проверка на дубликаты
+alt Файл уже обрабатывался (Дубликат)
+    Worker -> Worker: Пропуск дубликата, логирование
+else Новый валидный результат
+    Worker -> Storage: Сохранение исходного файла и PDF-бланка
+    Worker -> Broker: Публикация события LabResultReadyEvent (Transactional Outbox)\n{patient_id, order_id, test_code, s3_url, timestamp}
+end
+
+== 3. Асинхронная обработка и сохранение в CRM ==
+Broker -> CRM: Потребление сообщения (At-least-once)
+CRM -> CRM_DB: Сохранение результатов в медицинскую карту пациента
+alt Ошибка сохранения / БД недоступна
+    CRM --> Broker: NACK / Retry (Exponential Backoff)
+    Broker -> DLQ: Перемещение в DLQ после 5 неудачных попыток
+else Успешное сохранение
+    CRM -> CRM_DB: Коммит транзакции
+    CRM --> Broker: ACK (подтверждение доставки)
+end
+
+== 4. Мгновенное оповещение и отображение в приложении ==
+Broker -> Notif: Потребление события LabResultReadyEvent
+Notif -> PushGW: Отправка Push-уведомления "Ваши анализы готовы!"
+PushGW -> Patient: Доставка Push-уведомления на экран смартфона
+
+Patient -> CRM: Открытие приложения -> Запрос GET /api/v1/lab-results/{id} (через API Gateway)
+CRM --> Patient: Возврат структурированных результатов и PDF-бланка (< 200 мс)
+
+@enduml
